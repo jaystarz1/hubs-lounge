@@ -10,6 +10,7 @@
 // broadcast so all occupants match.
 import * as THREE from "three";
 import { getLightLevel, onLightLevel } from "./lights";
+import { getXmasNear, onXmasNear } from "./christmas";
 
 const viewContext = require.context("../assets/images/lounge-views", false, /\.(jpe?g|png)$/);
 // "-aNN" filename suffix = vertical anchor: the fraction of the image (percent
@@ -40,6 +41,9 @@ const LIGHTING = {
   dusk: { ambient: 0.8, point: 1.08 },
   night: { ambient: 0.42, point: 1.25 }
 };
+// Christmas (christmas.js): in a decorated room the lights go no brighter than
+// this, so the tree and the strings show. Night is already there for ambient.
+const XMAS = { ambient: 0.42, point: 0.9 };
 
 // The mime's finale in the Rovers (lounge-assets/cafe_figures.py) takes the
 // house lights down and puts him in a spotlight. The café prop rig carries a
@@ -53,6 +57,13 @@ const LIGHTING = {
 // light (Light_G) slides down to that spot with a short reach, so it lights him
 // and the stage and little else. No light is added (a new light recompiles
 // every shader on the headset).
+// The dimming is per viewer: it only applies to someone in the Rovers (the
+// box's footprint, Blender x/y, from ambience.js ZONES.rovers), fading out over
+// REACH metres beyond it. Anywhere else in the house the lights stay as they
+// were. (Lights are global to the scene, so this is the only way to scope them
+// without adding lights.)
+const ROVERS = [-4, 7, -16.85, -9.8];
+const REACH = 3;
 const SHOW = { ambient: 0.75, others: 0.6, spotGain: 2.2, spotRange: 2.6, globes: 0.85, black: 0.92 };
 
 // The planes span y -2.5..10.5 but the penthouse glass shows y 0..6.3; the
@@ -70,6 +81,7 @@ AFRAME.registerComponent("lounge-view-switcher", {
 
     this.onSceneLoaded = this.onSceneLoaded.bind(this);
     this.offLightLevel = onLightLevel(() => this.applyLighting());
+    this.offXmas = onXmasNear(() => this.applyLighting());
     this.revision = -1;
     this.onNetMessage = data => {
       const index = SCENES.findIndex(scene => scene.name === data?.name);
@@ -96,6 +108,7 @@ AFRAME.registerComponent("lounge-view-switcher", {
 
   remove() {
     this.offLightLevel();
+    this.offXmas();
     if (this.subscribeTimer) clearInterval(this.subscribeTimer);
     this.el.sceneEl.removeEventListener("environment-scene-loaded", this.onSceneLoaded);
     if (this.channel) this.channel.off("lounge_view:state", this.binding);
@@ -119,6 +132,8 @@ AFRAME.registerComponent("lounge-view-switcher", {
       if (o.isAmbientLight || o.isPointLight) this.lights.push({ light: o, base: o.intensity });
     });
     this.showBone = envRoot.object3D.getObjectByName("DinCafeProps_Show") || null;
+    this.envRoot = envRoot.object3D;
+    this.near = 0;
     this.showDim = 0;
     this.showSpot = 1;
     this.showBlack = 0;
@@ -208,17 +223,32 @@ AFRAME.registerComponent("lounge-view-switcher", {
   applyLighting(scene = SCENES[this.index]) {
     const profile = LIGHTING[scene?.name] || LIGHTING.day;
     const level = getLightLevel();
-    const d = this.showDim || 0;
+    const xmas = getXmasNear();
+    const amb = profile.ambient + (Math.min(profile.ambient, XMAS.ambient) - profile.ambient) * xmas;
+    const pt = profile.point + (Math.min(profile.point, XMAS.point) - profile.point) * xmas;
+    const d = (this.showDim || 0) * (this.near || 0);
     const lit = this.showSpot ?? 1;
-    const dark = 1 - SHOW.black * (this.showBlack || 0);
+    const dark = 1 - SHOW.black * (this.showBlack || 0) * (this.near || 0);
     for (const { light, base, spot } of this.lights || []) {
       const show = light.isAmbientLight
         ? (1 - SHOW.ambient * d) * dark
         : spot
           ? 1 + (SHOW.spotGain * lit - 1) * d
           : (1 - SHOW.others * d) * dark;
-      light.intensity = base * level * (light.isAmbientLight ? profile.ambient : profile.point) * show;
+      light.intensity = base * level * (light.isAmbientLight ? amb : pt) * show;
     }
+  },
+
+  // 1 with the viewer in the Rovers, fading to 0 REACH metres outside it.
+  viewerNearRovers() {
+    const pov = document.getElementById("avatar-pov-node")?.object3D;
+    if (!pov || !this.envRoot) return 1; // (can't tell: behave as before)
+    const p = this.envRoot.worldToLocal(pov.getWorldPosition(this.povPos || (this.povPos = new THREE.Vector3())));
+    const x = p.x,
+      y = -p.z; // Blender x/y
+    const dx = Math.max(ROVERS[0] - x, 0, x - ROVERS[1]);
+    const dy = Math.max(ROVERS[2] - y, 0, y - ROVERS[3]);
+    return Math.min(1, Math.max(0, 1 - Math.hypot(dx, dy) / REACH));
   },
 
   // The finale's lights (see SHOW): follow the show bone every frame while
@@ -232,16 +262,18 @@ AFRAME.registerComponent("lounge-view-switcher", {
     this.showDim = d < 0.002 ? 0 : d;
     this.showSpot = Math.min(1, Math.max(0, bone.scale.y / Math.max(0.001, s)));
     this.showBlack = this.showDim ? Math.min(1, Math.max(0, (bone.scale.z - 0.001) / 0.999)) : 0;
+    this.near = this.viewerNearRovers();
+    const e = this.showDim * this.near; // the dimming this viewer sees
     if (this.spot) {
       const light = this.spot.entry.light;
       const target = bone.getWorldPosition(this.tmp || (this.tmp = new THREE.Vector3()));
       light.parent?.updateWorldMatrix(true, false);
       const local = light.parent ? light.parent.worldToLocal(target) : target;
-      light.position.copy(this.spot.home).lerp(local, this.showDim);
-      light.distance = this.spot.range + (SHOW.spotRange - this.spot.range) * this.showDim;
+      light.position.copy(this.spot.home).lerp(local, e);
+      light.distance = this.spot.range + (SHOW.spotRange - this.spot.range) * e;
     }
-    const dark = 1 - this.showBlack;
-    for (const g of this.globes) g.m.emissiveIntensity = g.base * (1 - SHOW.globes * this.showDim) * dark;
+    const dark = 1 - this.showBlack * this.near;
+    for (const g of this.globes) g.m.emissiveIntensity = g.base * (1 - SHOW.globes * e) * dark;
     this.applyLighting();
   },
 

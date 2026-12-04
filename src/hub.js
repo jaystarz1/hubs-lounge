@@ -43,6 +43,7 @@ patchWebGLRenderingContext();
 import "networked-aframe/src/index";
 import "webrtc-adapter";
 import "./lounge/view-switcher";
+import "./lounge/christmas";
 import "./lounge/tv";
 import "./lounge/zoltar";
 import "./lounge/social";
