@@ -43,7 +43,9 @@ const LIGHTING = {
 };
 // Christmas (christmas.js): in a decorated room the lights go no brighter than
 // this, so the tree and the strings show. Night is already there for ambient.
-const XMAS = { ambient: 0.42, point: 0.9 };
+// The house light also warms towards firelight (rgb multiplier at full
+// nearness), so the dimmed rooms read cosy, not grey (warm walk, 2026-12-04).
+const XMAS = { ambient: 0.42, point: 0.9, warm: [1.0, 0.84, 0.66] };
 
 // The mime's finale in the Rovers (lounge-assets/cafe_figures.py) takes the
 // house lights down and puts him in a spotlight. The café prop rig carries a
@@ -129,7 +131,7 @@ AFRAME.registerComponent("lounge-view-switcher", {
     }
     this.lights = [];
     envRoot.object3D.traverse(o => {
-      if (o.isAmbientLight || o.isPointLight) this.lights.push({ light: o, base: o.intensity });
+      if (o.isAmbientLight || o.isPointLight) this.lights.push({ light: o, base: o.intensity, rgb: o.color.toArray() });
     });
     this.showBone = envRoot.object3D.getObjectByName("DinCafeProps_Show") || null;
     this.envRoot = envRoot.object3D;
@@ -229,7 +231,9 @@ AFRAME.registerComponent("lounge-view-switcher", {
     const d = (this.showDim || 0) * (this.near || 0);
     const lit = this.showSpot ?? 1;
     const dark = 1 - SHOW.black * (this.showBlack || 0) * (this.near || 0);
-    for (const { light, base, spot } of this.lights || []) {
+    const tint = XMAS.warm.map(c => 1 + (c - 1) * xmas);
+    for (const { light, base, spot, rgb } of this.lights || []) {
+      if (rgb) light.color.setRGB(rgb[0] * tint[0], rgb[1] * tint[1], rgb[2] * tint[2]);
       const show = light.isAmbientLight
         ? (1 - SHOW.ambient * d) * dark
         : spot
